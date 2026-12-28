@@ -4167,6 +4167,19 @@ for LOG_FILE in "${FILES[@]}"; do
 
             printf "%-26s \033[0;32m%-16s\033[0m %-16s %-16s %s\n", \
                    full_ts, priv_ip, pub_ip, p_start "-" p_end, host_label
+        } else if (match($0, /NAT444:[Uu]serbased([A-Z]) \[([0-9]+) ([0-9.]+) - ([0-9.]+) - ([0-9]+) ([0-9]+)\]/, arr)) {
+            if (arr[4] != t_ip) next
+            if (t_port != "" && (t_port + 0 < arr[5] + 0 || t_port + 0 > arr[6] + 0)) next
+            pr["1"] = "ICMP"; pr["6"] = "TCP"; pr["17"] = "UDP"; pr["47"] = "GRE"
+            ev["A"] = "ALOCA"; ev["W"] = "LIBERA"; ev["E"] = "ESGOTOU"
+            printf "%-26s \033[0;32m%-16s\033[0m %-16s %-16s %s %s %s\n", \
+                   full_ts, arr[3], arr[4], arr[5] "-" arr[6], host_label, \
+                   (arr[2] in pr ? pr[arr[2]] : arr[2]), (arr[1] in ev ? ev[arr[1]] : arr[1])
+        } else if (match($0, /([0-9.]+):[0-9]+->[0-9.]+:[0-9]+\(([A-Z]+)[^)]*\), snat to ([0-9.]+):([0-9]+),/, arr)) {
+            if (arr[3] != t_ip) next
+            if (t_port != "" && arr[4] + 0 != t_port + 0) next
+            printf "%-26s \033[0;32m%-16s\033[0m %-16s %-16s %s\n", \
+                   full_ts, arr[1], arr[3], arr[4] "/" arr[2], host_label
         }
     }'
 done
@@ -4538,6 +4551,52 @@ fn_syslog_cgnat() {
     whiptail --title "Concluido" --msgbox "$final" 18 72
     _hub_log INFO "syslog: kit instalado com sucesso"
     return 0
+}
+
+_hillstone_incluir_no_kit() {
+    declare -g syslog_log_dir syslog_porta
+    declare -g -a syslog_origens=() syslog_web_origens=()
+    syslog_log_dir=$(sed -n 's/^BASE_LOG_DIR="${CGNAT_LOG_DIR:-\(.*\)}"$/\1/p' "$SYSLOG_HUNTER_BIN")
+    syslog_porta=$(sed -n 's/^ *port="\([0-9]*\)".*/\1/p' /etc/rsyslog.d/10-cgnat.conf)
+    if [[ -z "$syslog_log_dir" || -z "$syslog_porta" ]]; then
+        whiptail --title "Erro" --msgbox "Nao foi possivel ler a configuracao do kit instalado." 8 62
+        return 1
+    fi
+    _coletar_origens syslog_origens "Syslog Hillstone - Origens" \
+        "IP de origem do Hillstone\n(deixe vazio para finalizar):"
+    [[ ${#syslog_origens[@]} -eq 0 ]] && return 1
+    _syslog_instalar_hunter && _syslog_firewall
+}
+
+fn_syslog_hillstone() {
+    if [[ -x "$SYSLOG_HUNTER_BIN" && -f /etc/rsyslog.d/10-cgnat.conf ]]; then
+        _hillstone_incluir_no_kit || return 1
+    else
+        fn_syslog_cgnat || return 1
+    fi
+    detectar_ips
+    local arq="/root/hillstone-cgnat.txt"
+    cat > "$arq" <<EOF
+COMANDOS PARA O HILLSTONE
+
+configure
+logging traffic nat on
+logging traffic nat to syslog custom-format
+logging syslog $(_syslog_ip_acesso) vrouter "trust-vr" udp ${syslog_porta} type traffic nat
+
+Na snatrule do CGNAT, reenvie a linha completa terminando em:
+  log port-block all
+
+ATENCAO: isso recria a regra e derruba as sessoes dos clientes.
+Faca em janela de manutencao e rode save depois de validar.
+
+Validacao neste servidor:
+  tcpdump -ni any udp port ${syslog_porta} -A | grep NAT444
+
+Copia deste texto: ${arq}
+EOF
+    whiptail --title "Syslog CGNAT Hillstone" --scrolltext --textbox "$arq" 22 78
+    _hub_log INFO "syslog-hillstone: configuracao concluida"
 }
 
 # =============================================================================
@@ -5890,6 +5949,7 @@ menu_monitoramento() {
             "3" "Configurar Usuario e Zabbix-Agent2 no PROXMOX" \
             "4" "Servidor Syslog CGNAT (coleta + consulta)" \
             "5" "NetFlow CGNAT Cisco ASR (coleta + consulta)" \
+            "6" "Servidor Syslog CGNAT Hillstone (coleta + consulta)" \
             3>&1 1>&2 2>&3)
         [[ $? -ne 0 ]] && return 0
         case "$choice" in
@@ -5898,6 +5958,7 @@ menu_monitoramento() {
             3) _dispatch "Zabbix Agent2 no Proxmox"     fn_proxmox_zabbix ;;
             4) _dispatch "Syslog CGNAT"                 fn_syslog_cgnat ;;
             5) menu_netflow_cisco ;;
+            6) _dispatch "Syslog CGNAT Hillstone"       fn_syslog_hillstone ;;
         esac
     done
 }
